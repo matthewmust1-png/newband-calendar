@@ -1,0 +1,45 @@
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
+    monospace;
+}
+
+/* --- CUSTOM CALENDAR SIZING --- */
+
+/* Expand the main container */
+.react-calendar {
+  width: 100% !important;
+  max-width: 1000px !important;
+  margin: 0 auto;
+  font-size: 1.2rem !important;
+  border: none !important;
+}
+
+/* Make the day squares taller to fit the gig text */
+.react-calendar__tile {
+  height: 120px !important;
+  display: flex !important;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  padding: 10px 5px !important;
+}
+
+/* Bold the day numbers */
+.react-calendar__tile > abbr {
+  font-weight: bold;
+  margin-bottom: 8px;
+}
+
+/* Add a slight hover effect to the days */
+.react-calendar__tile:hover {
+  background-color: #f0f0f0 !important;
+}
