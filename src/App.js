@@ -1,7 +1,8 @@
+import React, { useState, useEffect } from 'react';
+import './App.css';
 import Calendar from 'react-calendar';
 import 'react-calendar/dist/Calendar.css';
-import React, { useState, useEffect } from 'react';
-import { collection, addDoc, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { db, storage } from './firebaseConfig';
 import { requestNotificationPermission } from './firebaseMessaging';
@@ -155,6 +156,31 @@ const App = () => {
       : [...currentVotes, currentUser];
       
     await updateDoc(doc(db, 'songs', song.id), { votes: newVotes });
+  };
+
+  // NEW: Move Song to Repertoire
+  const handleAddToSet = async (song) => {
+    try {
+      await updateDoc(doc(db, 'songs', song.id), { 
+        status: 'Active',
+        dateLearned: new Date().toISOString()
+      });
+    } catch (error) {
+      console.error("Failed to update song status:", error);
+      alert("Error moving song. Check your connection.");
+    }
+  };
+
+  // NEW: Delete Failed Song Idea
+  const handleRejectSong = async (songId, songTitle) => {
+    const confirmDelete = window.confirm(`Are you sure you want to scrap "${songTitle}"?`);
+    if (confirmDelete) {
+      try {
+        await deleteDoc(doc(db, 'songs', songId));
+      } catch (error) {
+        console.error("Failed to delete song idea:", error);
+      }
+    }
   };
 
   // DOC HANDLERS
@@ -416,6 +442,24 @@ const App = () => {
                     </span>
                   )}
                 </div>
+
+                {/* NEW: Final Decision Buttons (Appears at 4 votes) */}
+                {votes.length >= 4 && (
+                  <div style={{ marginTop: '15px', display: 'flex', gap: '10px' }}>
+                    <button 
+                      onClick={() => handleAddToSet(song)}
+                      style={{ flex: 1, backgroundColor: '#1b5e20', color: 'white', padding: '10px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+                    >
+                      Song learnt, add to set
+                    </button>
+                    <button 
+                      onClick={() => handleRejectSong(song.id, song.title)}
+                      style={{ flex: 1, backgroundColor: '#d32f2f', color: 'white', padding: '10px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+                    >
+                      Does not work, delete
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
