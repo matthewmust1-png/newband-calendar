@@ -158,16 +158,31 @@ const App = () => {
   
   const deleteSong = async (id) => { if (window.confirm("Delete this song?")) await deleteDoc(doc(db, 'songs', id)); };
 
-  const toggleSongVote = async (song) => {
-    const currentVotes = song.votes || [];
-    const hasVoted = currentVotes.includes(currentUser);
-    
-    // If they already voted, remove their name. If not, add their name.
-    const newVotes = hasVoted 
-      ? currentVotes.filter(user => user !== currentUser)
-      : [...currentVotes, currentUser];
-      
-    await updateDoc(doc(db, 'songs', song.id), { votes: newVotes });
+  const toggleSongVote = async (song, voteType) => {
+    const yesVotes = song.votes || [];
+    const noVotes = song.noVotes || [];
+
+    let newYesVotes = yesVotes;
+    let newNoVotes = noVotes;
+
+    if (voteType === 'yes') {
+      const hasVotedYes = yesVotes.includes(currentUser);
+      newYesVotes = hasVotedYes
+        ? yesVotes.filter(user => user !== currentUser)
+        : [...yesVotes, currentUser];
+      newNoVotes = noVotes.filter(user => user !== currentUser);
+    } else {
+      const hasVotedNo = noVotes.includes(currentUser);
+      newNoVotes = hasVotedNo
+        ? noVotes.filter(user => user !== currentUser)
+        : [...noVotes, currentUser];
+      newYesVotes = yesVotes.filter(user => user !== currentUser);
+    }
+
+    await updateDoc(doc(db, 'songs', song.id), {
+      votes: newYesVotes,
+      noVotes: newNoVotes
+    });
   };
 
   // NEW: Move Song to Repertoire
@@ -431,7 +446,9 @@ const App = () => {
           {ideaSongs.length === 0 && <p style={{color: '#aaa'}}>No song ideas pitched yet.</p>}
           {ideaSongs.map(song => {
             const votes = song.votes || [];
-            const hasVoted = votes.includes(currentUser);
+            const noVotes = song.noVotes || [];
+            const hasVotedYes = votes.includes(currentUser);
+            const hasVotedNo = noVotes.includes(currentUser);
             
             return (
               <div key={song.id} style={styles.card('#2196f3')}>
@@ -440,25 +457,49 @@ const App = () => {
                 <p style={{ margin: 0, fontSize: '0.9em', color: '#aaa' }}>Suggested by: {song.suggestedBy}</p>
                 
                 {/* Voting Section */}
-                <div style={{ marginTop: '15px', display: 'flex', alignItems: 'center', gap: '15px' }}>
-                  <button 
-                    onClick={() => toggleSongVote(song)}
-                    style={{
-                      backgroundColor: hasVoted ? '#2196f3' : 'transparent',
-                      color: hasVoted ? '#fff' : '#2196f3',
-                      border: '1px solid #2196f3',
-                      padding: '5px 15px',
-                      borderRadius: '20px',
-                      cursor: 'pointer',
-                      fontWeight: 'bold',
-                      fontSize: '0.9em'
-                    }}
-                  >
-                    👍 Vote ({votes.length})
-                  </button>
+                <div style={{ marginTop: '15px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button 
+                      onClick={() => toggleSongVote(song, 'yes')}
+                      style={{
+                        backgroundColor: hasVotedYes ? '#1b5e20' : 'transparent',
+                        color: hasVotedYes ? '#fff' : '#4caf50',
+                        border: '1px solid #4caf50',
+                        padding: '5px 15px',
+                        borderRadius: '20px',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                        fontSize: '0.9em'
+                      }}
+                    >
+                      👍 Yes ({votes.length})
+                    </button>
+
+                    <button 
+                      onClick={() => toggleSongVote(song, 'no')}
+                      style={{
+                        backgroundColor: hasVotedNo ? '#b71c1c' : 'transparent',
+                        color: hasVotedNo ? '#fff' : '#ef5350',
+                        border: '1px solid #ef5350',
+                        padding: '5px 15px',
+                        borderRadius: '20px',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                        fontSize: '0.9em'
+                      }}
+                    >
+                      👎 No ({noVotes.length})
+                    </button>
+                  </div>
+
                   {votes.length > 0 && (
                     <span style={{fontSize: '0.8em', color: '#888'}}>
-                      {votes.join(', ')} wants to play this
+                      ✅ Yes: {votes.join(', ')}
+                    </span>
+                  )}
+                  {noVotes.length > 0 && (
+                    <span style={{fontSize: '0.8em', color: '#888'}}>
+                      ❌ No: {noVotes.join(', ')}
                     </span>
                   )}
                 </div>
