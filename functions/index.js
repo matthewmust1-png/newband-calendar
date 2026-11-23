@@ -8,32 +8,40 @@ exports.notifyBandOnNewGig = functions.firestore
     const newGig = snap.data();
 
     try {
-      // Find all the device tokens for the band members
       const usersSnapshot = await admin.firestore().collection('users').get();
-      const tokens = [];
+      const tokenSet = new Set();
 
       usersSnapshot.forEach(doc => {
+        if (doc.id === newGig.addedByUserId) return;
         const user = doc.data();
-        // Use doc.id instead of user.uid to check against the user's name
-        if (user.fcmToken && doc.id !== newGig.addedByUserId) {
-          tokens.push(user.fcmToken);
+
+        // Support both the new array and any legacy single token
+        if (Array.isArray(user.fcmTokens)) {
+          user.fcmTokens.forEach(t => tokenSet.add(t));
+        }
+        if (user.fcmToken) {
+          tokenSet.add(user.fcmToken);
         }
       });
 
-      // Fire the push notifications
+      const tokens = Array.from(tokenSet);
+
       if (tokens.length > 0) {
-        // NEW MODERN SYNTAX: use a single 'message' object containing the tokens array
         const message = {
           notification: {
             title: "New CrossFire Gig Added! 🎸",
             body: `We are playing at ${newGig.venue} on ${newGig.date}. Check the app to mark your availability.`
           },
+          webpush: {
+            fcmOptions: {
+              link: "https://crossfire-calendar.web.app"
+            }
+          },
           tokens: tokens 
         };
 
-        // Use the updated multicast command
         const response = await admin.messaging().sendEachForMulticast(message);
-        console.log(`Notifications successfully pushed to ${response.successCount} devices.`);
+        console.log(`Notifications pushed: ${response.successCount} succeeded, ${response.failureCount} failed.`);
       } else {
         console.log("No other band members have registered device tokens yet.");
       }

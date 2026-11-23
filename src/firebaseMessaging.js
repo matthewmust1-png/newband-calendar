@@ -1,5 +1,5 @@
 import { getMessaging, getToken } from "firebase/messaging";
-import { doc, setDoc } from "firebase/firestore";
+import { doc, setDoc, arrayUnion } from "firebase/firestore";
 import { db, app } from "./firebaseConfig";
 
 const messaging = getMessaging(app);
@@ -14,8 +14,7 @@ export const requestNotificationPermission = async (userId) => {
 
       if (token) {
         const userRef = doc(db, "users", userId);
-        // Using setDoc with { merge: true } creates the doc if missing, or updates it if it exists
-        await setDoc(userRef, { fcmToken: token }, { merge: true });
+        await setDoc(userRef, { fcmTokens: arrayUnion(token) }, { merge: true });
         console.log("Notification permission granted and token saved.");
       }
     }

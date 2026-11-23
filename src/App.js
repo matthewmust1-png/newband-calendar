@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './App.css';
 import Calendar from 'react-calendar';
 import 'react-calendar/dist/Calendar.css';
-import { collection, addDoc, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { db, storage } from './firebaseConfig';
 import { requestNotificationPermission } from './firebaseMessaging';
@@ -75,7 +75,19 @@ const App = () => {
 
   // --- DATE FILTERING LOGIC ---
   const todayStr = new Date(new Date().getTime() - (new Date().getTimezoneOffset() * 60000)).toISOString().split('T')[0];
-  const upcomingGigs = gigs.filter(g => g.date >= todayStr);
+  const upcomingGigs = gigs
+    .filter(g => g.date >= todayStr)
+    .sort((a, b) => {
+      const aConfirmed = bandMembers.every(m => a.availability?.[m] === 'Available');
+      const bConfirmed = bandMembers.every(m => b.availability?.[m] === 'Available');
+
+      // Put unconfirmed gigs at the top
+      if (!aConfirmed && bConfirmed) return -1;
+      if (aConfirmed && !bConfirmed) return 1;
+
+      // Otherwise, keep them in chronological order
+      return a.date.localeCompare(b.date);
+    });
   const pastGigs = gigs.filter(g => g.date < todayStr).reverse(); 
 
   // --- HANDLERS ---
@@ -243,16 +255,19 @@ const App = () => {
 
     const allAvailable = bandMembers.every(m => gig.availability?.[m] === 'Available');
     const unavailableMembers = bandMembers.filter(m => gig.availability?.[m] === 'Unavailable');
+    const pendingMembers = bandMembers.filter(m => !gig.availability?.[m] || gig.availability?.[m] === 'Pending');
     const needsDep = unavailableMembers.length > 0;
-    let color = '#424242'; if (allAvailable) color = '#1b5e20'; if (needsDep) color = '#f57f17'; 
+    const awaitingConfirmation = !allAvailable && !needsDep;
+
+    let color = '#2196f3'; // Blue border for awaiting confirmation
+    if (allAvailable) color = '#1b5e20'; 
+    if (needsDep) color = '#f57f17'; 
 
     return (
       <div key={gig.id} style={styles.card(color)}>
-        <button style={{...styles.actionButton, right: '85px'}} onClick={() => handleEditClick(gig)}>Edit</button>
-        <button style={{...styles.actionButton, right: '20px'}} onClick={() => deleteGig(gig.id)}>Delete</button>
-        
         {allAvailable && <div style={styles.banner('#1b5e20', '#fff')}>✓ CONFIRMED 🤘</div>}
         {needsDep && <div style={styles.banner('#f57f17', '#000')}>⚠️ UNAVAILABLE: {unavailableMembers.join(', ')}</div>}
+        {awaitingConfirmation && <div style={styles.banner('#2196f3', '#fff')}>⏳ AWAITING CONFIRMATION: {pendingMembers.join(', ')}</div>}
         
         <h3 style={{ margin: '0 0 10px 0', fontSize: '1.4em', color: '#fff' }}>{gig.venue}</h3>
         <p style={{ color: '#aaa', margin: '0 0 15px 0' }}>📅 {new Date(gig.date).toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} {gig.startTime && ` ⏰ ${gig.startTime}`}</p>
@@ -271,6 +286,11 @@ const App = () => {
               );
             })}
           </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '15px', paddingTop: '12px', borderTop: '1px solid #333' }}>
+          <button style={{ ...styles.actionButton, position: 'static' }} onClick={() => handleEditClick(gig)}>Edit</button>
+          <button style={{ ...styles.actionButton, position: 'static' }} onClick={() => deleteGig(gig.id)}>Delete</button>
         </div>
       </div>
     );
