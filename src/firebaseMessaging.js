@@ -1,24 +1,39 @@
-import { getMessaging, getToken } from "firebase/messaging";
-import { doc, setDoc, arrayUnion } from "firebase/firestore";
-import { db, app } from "./firebaseConfig";
+import { getMessaging, getToken, onMessage } from 'firebase/messaging';
+import { doc, setDoc } from 'firebase/firestore';
+import { app, db } from './firebaseConfig';
 
-const messaging = getMessaging(app);
+const VAPID_KEY = 'BLd3DoCZ-gKZeG3gc_I3Kk0DDhKQLiW9Kvu1tqr6XeUdXdQbLmT49qc8DSgRYi23xsPG8HZl1IqOe0_Brm0JxC4';
 
-export const requestNotificationPermission = async (userId) => {
+export const requestNotificationPermission = async (memberName) => {
   try {
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
     const permission = await Notification.requestPermission();
-    if (permission === "granted") {
-      const token = await getToken(messaging, { 
-        vapidKey: "BNlYMvzoxCro7hWVLjckvOYE1CWCaYEV1gtsz18YG3E2qr3lFIE1AwuZA4XwtEMdBbpf1CxvemL1ZvevJeaHMD0" 
-      });
+    if (permission !== 'granted') return;
 
-      if (token) {
-        const userRef = doc(db, "users", userId);
-        await setDoc(userRef, { fcmTokens: arrayUnion(token) }, { merge: true });
-        console.log("Notification permission granted and token saved.");
-      }
+    const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey: VAPID_KEY,
+      serviceWorkerRegistration: registration
+    });
+
+    if (token && memberName) {
+      await setDoc(doc(db, 'fcmTokens', token), {
+        token,
+        member: memberName,
+        updatedAt: new Date().toISOString()
+      });
     }
-  } catch (error) {
-    console.error("Failed to get push token", error);
+
+    onMessage(messaging, (payload) => {
+      if (payload?.notification?.title) {
+        new Notification(payload.notification.title, {
+          body: payload.notification.body || '',
+          icon: '/band-hub-icon.png'
+        });
+      }
+    });
+  } catch (err) {
+    console.error('FCM setup error:', err);
   }
 };

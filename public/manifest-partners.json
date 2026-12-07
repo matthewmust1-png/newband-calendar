@@ -1,0 +1,24 @@
+{
+  "id": "/?view=partners",
+  "short_name": "Gig Diary",
+  "name": "Dirty Pop & Cult Fiction Gig Diary",
+  "icons": [
+    {
+      "src": "band-hub-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "band-hub-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "start_url": "/?view=partners",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#121212",
+  "background_color": "#121212"
+}

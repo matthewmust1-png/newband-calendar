@@ -36,3 +36,56 @@
     transform: rotate(360deg);
   }
 }
+.print-only-setlist {
+  display: none;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .print-only-setlist,
+  .print-only-setlist * {
+    visibility: visible;
+  }
+
+  .print-only-setlist {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff;
+    color: #000000;
+    padding: 20px;
+    font-family: Arial, sans-serif;
+  }
+
+  .print-only-setlist h1 {
+    font-size: 26px;
+    margin: 0 0 6px 0;
+    border-bottom: 2px solid #000;
+    padding-bottom: 8px;
+  }
+
+  .print-only-setlist .print-meta {
+    font-size: 14px;
+    color: #444;
+    margin-bottom: 18px;
+  }
+
+  .print-only-setlist ol {
+    margin: 0;
+    padding-left: 28px;
+    font-size: 20px;
+    line-height: 1.7;
+    font-weight: bold;
+  }
+
+  .print-only-setlist li span {
+    font-weight: normal;
+    font-size: 15px;
+    color: #555;
+  }
+}

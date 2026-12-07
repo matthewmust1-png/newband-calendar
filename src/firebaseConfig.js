@@ -1,18 +1,18 @@
-import { initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
+import { initializeApp } from 'firebase/app';
+import { getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
+import { getAuth } from 'firebase/auth';
 
 const firebaseConfig = {
-  apiKey: "AIzaSyCjfTAbF6ZwVmIOABS_dVCPI7oyIin2hhw",
-  authDomain: "crossfire-calendar.firebaseapp.com",
-  projectId: "crossfire-calendar",
-  storageBucket: "crossfire-calendar.firebasestorage.app",
-  messagingSenderId: "89816632781",
-  appId: "1:89816632781:web:4e5f49ef86815de2808884",
-  measurementId: "G-R3EM8NY97Q"
+  apiKey: "AIzaSyC7B1Ow2Ou6D92Lq-LwihttVUmsX9ZNPpA",
+  authDomain: "newband-calendar.firebaseapp.com",
+  projectId: "newband-calendar",
+  storageBucket: "newband-calendar.firebasestorage.app",
+  messagingSenderId: "813286930712",
+  appId: "1:813286930712:web:f3bf56b925f59fb9d4866d"
 };
 
-// Add 'export' here!
 export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+export const auth = getAuth(app);
