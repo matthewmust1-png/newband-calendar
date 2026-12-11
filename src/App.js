@@ -524,6 +524,38 @@ const downloadRehearsalIcs = (rehearsal, bandName) => {
   });
 };
 
+// --- REHEARSAL POLL WEEK & TIME HELPERS ---
+const getMondayOfWeek = (dateStr) => {
+  const base = dateStr ? new Date(`${dateStr}T12:00:00`) : new Date();
+  const day = base.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  base.setDate(base.getDate() + diff);
+  return base.toISOString().split('T')[0];
+};
+
+const getWeekDays = (mondayStr) => {
+  const days = [];
+  const start = new Date(`${mondayStr}T12:00:00`);
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    days.push(d.toISOString().split('T')[0]);
+  }
+  return days;
+};
+
+const timeToMinutes = (timeStr = '') => {
+  const [hh, mm] = timeStr.split(':').map(Number);
+  if (Number.isNaN(hh) || Number.isNaN(mm)) return null;
+  return hh * 60 + mm;
+};
+
+const minutesToTime = (mins) => {
+  const hh = Math.floor(mins / 60);
+  const mm = mins % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+};
+
 const App = () => {
   const urlParams = new URLSearchParams(window.location.search);
   const isPartnerView = urlParams.get('view') === 'partners';
@@ -566,12 +598,17 @@ const App = () => {
   const [editingRehearsalId, setEditingRehearsalId] = useState(null);
   const [editRehearsalData, setEditRehearsalData] = useState({ date: '', startTime: '', location: '', notes: '' });
 
+  // Rehearsal Availability Polls
+  const [rehearsalPolls, setRehearsalPolls] = useState([]);
+  const [newPollWeekDate, setNewPollWeekDate] = useState('');
+  const [newPollNotes, setNewPollNotes] = useState('');
+
   const [blackouts, setBlackouts] = useState([]);
   const [newBlackout, setNewBlackout] = useState({ startDate: '', endDate: '', reason: '' });
 
   // Songs, Chords, Transposition, Teleprompter Auto-Scroll & Stage Setlist States
   const [songs, setSongs] = useState([]);
-  const [newSong, setNewSong] = useState({ title: '', artist: '', durationInput: '3:30', capo: 0, status: 'Idea' });
+  const [newSong, setNewSong] = useState({ title: '', artist: '', durationInput: '', capo: 0, status: 'Idea' });
   const [isFetchingDurations, setIsFetchingDurations] = useState(false);
   const [isFetchingLyrics, setIsFetchingLyrics] = useState(false);
   const [activeLyricsSongId, setActiveLyricsSongId] = useState(null);
@@ -592,7 +629,7 @@ const App = () => {
   // Timed Setlist Builder + Saved Firestore Setlists + Full-Screen Stage Setlist
   const [savedSetlists, setSavedSetlists] = useState([]);
   const [editingSetlistId, setEditingSetlistId] = useState(null);
-  const [setlistTitle, setSetlistTitle] = useState('Festival Set');
+  const [setlistTitle, setSetlistTitle] = useState('');
   const [targetMinutes, setTargetMinutes] = useState(45);
   const [selectedSetlistSongIds, setSelectedSetlistSongIds] = useState([]);
   const [isSetlistFullscreen, setIsSetlistFullscreen] = useState(false);
@@ -773,6 +810,11 @@ const App = () => {
       setRehearsals(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
 
+    const qPolls = query(collection(db, 'rehearsalPolls'), orderBy('weekStart', 'desc'));
+    const unsubPolls = onSnapshot(qPolls, (snapshot) => {
+      setRehearsalPolls(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+
     const qBlackouts = query(collection(db, 'blackouts'));
     const unsubBlackouts = onSnapshot(qBlackouts, (snapshot) => {
       setBlackouts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -801,6 +843,7 @@ const App = () => {
     return () => {
       unsubGigs();
       unsubRehearsals();
+      unsubPolls();
       unsubBlackouts();
       unsubSongs();
       unsubSetlists();
@@ -816,7 +859,7 @@ const App = () => {
     setEditingSetlistId(null);
     setSelectedSetlistSongIds([]);
     setPlayedSetlistIndices([]);
-    setSetlistTitle('Festival Set');
+    setSetlistTitle('');
   };
 
   // --- AUTH HANDLERS ---
@@ -988,6 +1031,8 @@ const App = () => {
     .filter((r) => r.date < todayStr)
     .sort((a, b) => b.date.localeCompare(a.date));
 
+  const bandRehearsalPolls = rehearsalPolls.filter((p) => (p.bandId || 'dirty-pop') === effectiveBandId);
+
   // --- GIG HANDLERS ---
   const handleAddGig = async (e) => {
     e.preventDefault();
@@ -1124,6 +1169,94 @@ const App = () => {
     }
   };
 
+  // --- REHEARSAL AVAILABILITY POLL HANDLERS ---
+  const handleCreateRehearsalPoll = async (e) => {
+    e.preventDefault();
+    if (!newPollWeekDate) return alert('Pick any date in the target week.');
+    const weekStart = getMondayOfWeek(newPollWeekDate);
+
+    const duplicate = bandRehearsalPolls.find((p) => p.weekStart === weekStart && p.status !== 'closed');
+    if (duplicate) {
+      return alert(`An open poll for week commencing ${new Date(weekStart).toLocaleDateString('en-GB')} already exists!`);
+    }
+
+    try {
+      await addDoc(collection(db, 'rehearsalPolls'), {
+        bandId: effectiveBandId,
+        weekStart,
+        notes: newPollNotes.trim(),
+        createdBy: currentUser,
+        createdAt: Date.now(),
+        status: 'open',
+        responses: {}
+      });
+      setNewPollWeekDate('');
+      setNewPollNotes('');
+    } catch (err) {
+      alert('Failed to create poll: ' + err.message);
+    }
+  };
+
+  const handleTogglePollDay = async (poll, dateStr) => {
+    const memberResponses = poll.responses?.[currentUser] || {};
+    const updatedMemberResponses = { ...memberResponses };
+
+    if (updatedMemberResponses[dateStr]) {
+      delete updatedMemberResponses[dateStr];
+    } else {
+      updatedMemberResponses[dateStr] = { from: '19:00', to: '22:00' };
+    }
+
+    await updateDoc(doc(db, 'rehearsalPolls', poll.id), {
+      [`responses.${currentUser}`]: updatedMemberResponses
+    });
+  };
+
+  const handleUpdatePollTime = async (poll, dateStr, field, value) => {
+    const existingSlot = poll.responses?.[currentUser]?.[dateStr] || { from: '19:00', to: '22:00' };
+    await updateDoc(doc(db, 'rehearsalPolls', poll.id), {
+      [`responses.${currentUser}.${dateStr}`]: {
+        ...existingSlot,
+        [field]: value
+      }
+    });
+  };
+
+  const handleBookFromPoll = async (poll, dateStr, startTime, endTime) => {
+    const location = window.prompt(
+      `Confirm rehearsal room / location for ${new Date(dateStr).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} (${startTime}–${endTime}):`,
+      'Rehearsal Studio'
+    );
+    if (location === null || !location.trim()) return;
+
+    const availability = {};
+    requiredMembersForConfirmation.forEach((m) => {
+      availability[m] = poll.responses?.[m]?.[dateStr] ? 'Available' : 'Pending';
+    });
+
+    await addDoc(collection(db, 'rehearsals'), {
+      bandId: effectiveBandId,
+      date: dateStr,
+      startTime,
+      location: location.trim(),
+      notes: `Window: ${startTime}–${endTime}${poll.notes ? ` • ${poll.notes}` : ''}`,
+      addedByUserId: currentUser,
+      availability
+    });
+
+    await updateDoc(doc(db, 'rehearsalPolls', poll.id), {
+      status: 'booked',
+      bookedDate: dateStr,
+      bookedTime: `${startTime}–${endTime}`
+    });
+  };
+
+  const handleDeleteRehearsalPoll = async (pollId) => {
+    if (window.confirm('Delete this rehearsal availability poll?')) {
+      await deleteDoc(doc(db, 'rehearsalPolls', pollId));
+    }
+  };
+
   // --- BLACKOUT HANDLERS ---
   const handleAddBlackout = async (e) => {
     e.preventDefault();
@@ -1168,7 +1301,7 @@ const App = () => {
       dateAdded: new Date().toISOString(),
       votes: [currentUser]
     });
-    setNewSong({ title: '', artist: '', durationInput: '3:30', capo: 0, status: 'Idea' });
+    setNewSong({ title: '', artist: '', durationInput: '', capo: 0, status: 'Idea' });
   };
 
   const handleSeedCultSongs = async () => {
@@ -1426,30 +1559,37 @@ const App = () => {
   };
 
   const moveSetlistItem = (index, direction) => {
+    const validIds = selectedSetlistSongIds.filter((id) =>
+      bandSongs.some((s) => s.id === id)
+    );
     const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= selectedSetlistSongIds.length) return;
-    setSelectedSetlistSongIds((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(targetIdx, 0, item);
-      return copy;
-    });
+    if (targetIdx < 0 || targetIdx >= validIds.length) return;
+
+    const [movedId] = validIds.splice(index, 1);
+    validIds.splice(targetIdx, 0, movedId);
+    setSelectedSetlistSongIds(validIds);
   };
 
   const removeSetlistItem = (index) => {
-    setSelectedSetlistSongIds((prev) => prev.filter((_, idx) => idx !== index));
+    const validIds = selectedSetlistSongIds.filter((id) =>
+      bandSongs.some((s) => s.id === id)
+    );
+    setSelectedSetlistSongIds(validIds.filter((_, idx) => idx !== index));
   };
 
   // --- SAVED SETLISTS (FIRESTORE + DOCS SYNC) ---
   const bandSetlists = savedSetlists.filter((sl) => (sl.bandId || 'dirty-pop') === effectiveBandId);
 
   const handleSaveSetlist = async () => {
-    if (selectedSetlistSongIds.length === 0) return alert('Add at least one song to the setlist before saving.');
+    const validIds = selectedSetlistSongIds.filter((id) =>
+      bandSongs.some((s) => s.id === id)
+    );
+    if (validIds.length === 0) return alert('Add at least one song to the setlist before saving.');
     const payload = {
       bandId: effectiveBandId,
       title: setlistTitle.trim() || 'Untitled Setlist',
       targetMinutes: Number(targetMinutes) || 45,
-      songIds: selectedSetlistSongIds,
+      songIds: validIds,
       totalSeconds: totalSetSeconds,
       updatedBy: currentUser,
       updatedAt: new Date().toISOString()
@@ -1462,6 +1602,7 @@ const App = () => {
         const refDoc = await addDoc(collection(db, 'setlists'), payload);
         setEditingSetlistId(refDoc.id);
       }
+      setSelectedSetlistSongIds(validIds);
       alert('Setlist saved! Available in both Setlist and Docs.');
     } catch (err) {
       alert('Failed to save setlist: ' + err.message);
@@ -1470,16 +1611,19 @@ const App = () => {
 
   const handleLoadSetlist = (sl) => {
     setEditingSetlistId(sl.id);
-    setSetlistTitle(sl.title || 'Festival Set');
+    setSetlistTitle(sl.title || '');
     setTargetMinutes(sl.targetMinutes || 45);
-    setSelectedSetlistSongIds(sl.songIds || []);
+    const validIds = (sl.songIds || []).filter((id) =>
+      bandSongs.some((s) => s.id === id)
+    );
+    setSelectedSetlistSongIds(validIds);
     setPlayedSetlistIndices([]);
     setActiveTab('songs');
   };
 
   const handleNewBlankSetlist = () => {
     setEditingSetlistId(null);
-    setSetlistTitle('Festival Set');
+    setSetlistTitle('');
     setTargetMinutes(45);
     setSelectedSetlistSongIds([]);
     setPlayedSetlistIndices([]);
@@ -2823,6 +2967,276 @@ const App = () => {
       {/* VIEW: REHEARSALS */}
       {activeTab === 'rehearsals' && (
         <>
+          {/* REHEARSAL AVAILABILITY POLL CREATOR */}
+          <div style={styles.form}>
+            <h3>🗓️ Find a Rehearsal Slot (Send Your Free Times)</h3>
+            <p style={{ fontSize: '0.88em', color: '#aaa', marginTop: 0 }}>
+              Pick a week and let everyone enter the days and time windows they can make—the app calculates the exact overlap.
+            </p>
+            <form onSubmit={handleCreateRehearsalPoll}>
+              <div style={styles.inputGroup}>
+                <div style={{ flex: 1, minWidth: '180px' }}>
+                  <label style={{ fontSize: '0.8em', color: '#888' }}>Any Date in Target Week</label>
+                  <input
+                    type="date"
+                    style={styles.input}
+                    value={newPollWeekDate}
+                    onChange={(e) => setNewPollWeekDate(e.target.value)}
+                    required
+                  />
+                </div>
+                <div style={{ flex: 2, minWidth: '220px' }}>
+                  <label style={{ fontSize: '0.8em', color: '#888' }}>Notes / Focus (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Set run-through / new songs"
+                    style={styles.input}
+                    value={newPollNotes}
+                    onChange={(e) => setNewPollNotes(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button type="submit" style={{ ...styles.button, backgroundColor: '#0277bd' }}>
+                Start Weekly Availability Poll
+              </button>
+            </form>
+          </div>
+
+          {/* ACTIVE REHEARSAL AVAILABILITY POLLS */}
+          {bandRehearsalPolls.map((poll) => {
+            const weekDays = getWeekDays(poll.weekStart);
+            const myResponses = poll.responses?.[currentUser] || {};
+            const membersForPoll = requiredMembersForConfirmation;
+            const respondedMembers = membersForPoll.filter(
+              (m) => poll.responses && Object.prototype.hasOwnProperty.call(poll.responses, m)
+            );
+
+            const daySummaries = weekDays.map((dateStr) => {
+              const availableEntries = membersForPoll
+                .map((member) => ({ member, slot: poll.responses?.[member]?.[dateStr] || null }))
+                .filter((entry) => entry.slot && entry.slot.from && entry.slot.to);
+
+              const missingMembers = membersForPoll.filter(
+                (member) => !poll.responses?.[member]?.[dateStr]
+              );
+
+              let overlapFrom = null;
+              let overlapTo = null;
+              let overlapMins = 0;
+
+              if (availableEntries.length >= 2) {
+                const startMins = Math.max(...availableEntries.map((e) => timeToMinutes(e.slot.from) ?? 0));
+                const endMins = Math.min(...availableEntries.map((e) => timeToMinutes(e.slot.to) ?? 0));
+                if (endMins > startMins) {
+                  overlapFrom = minutesToTime(startMins);
+                  overlapTo = minutesToTime(endMins);
+                  overlapMins = endMins - startMins;
+                }
+              } else if (availableEntries.length === 1 && membersForPoll.length === 1) {
+                overlapFrom = availableEntries[0].slot.from;
+                overlapTo = availableEntries[0].slot.to;
+                overlapMins = (timeToMinutes(overlapTo) ?? 0) - (timeToMinutes(overlapFrom) ?? 0);
+              }
+
+              const isFullBandMatch =
+                membersForPoll.length > 0 &&
+                availableEntries.length === membersForPoll.length &&
+                overlapMins >= 30;
+
+              const gigClash = activeGigs.find((g) => g.date === dateStr);
+              const crossBandClash = getCrossBandMemberClashes(dateStr, effectiveBandId);
+              const blackoutClash = blackouts.filter((b) => {
+                const sDate = b.startDate || b.date;
+                const eDate = b.endDate || b.date;
+                return dateStr >= sDate && dateStr <= eDate;
+              });
+
+              return {
+                dateStr,
+                availableEntries,
+                missingMembers,
+                overlapFrom,
+                overlapTo,
+                overlapMins,
+                isFullBandMatch,
+                gigClash,
+                crossBandClash,
+                blackoutClash
+              };
+            });
+
+            return (
+              <div key={poll.id} style={styles.card(poll.status === 'booked' ? '#1b5e20' : '#0277bd')}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={styles.banner(poll.status === 'booked' ? '#1b5e20' : '#0277bd', '#fff')}>
+                      {poll.status === 'booked'
+                        ? `✓ BOOKED (${new Date(poll.bookedDate).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} • ${poll.bookedTime})`
+                        : `📊 AVAILABILITY POLL (${respondedMembers.length}/${membersForPoll.length} Replied)`}
+                    </div>
+                    <h3 style={{ margin: '0 0 4px 0', color: '#fff' }}>
+                      Week Commencing {new Date(poll.weekStart).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long' })}
+                    </h3>
+                    {poll.notes && <p style={{ margin: '0 0 10px 0', fontSize: '0.88em', color: '#aaa' }}>📝 {poll.notes}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    style={{ ...styles.actionButton, color: '#ef5350' }}
+                    onClick={() => handleDeleteRehearsalPoll(poll.id)}
+                  >
+                    Delete Poll
+                  </button>
+                </div>
+
+                {/* YOUR FREE WINDOWS FOR THIS WEEK */}
+                <div style={{ backgroundColor: '#151515', padding: '12px', borderRadius: '6px', marginTop: '10px', border: '1px solid #333' }}>
+                  <strong style={{ fontSize: '0.9em', color: '#80cbc4' }}>
+                    Your Free Days &amp; Times ({currentUser}):
+                  </strong>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
+                    {daySummaries.map(({ dateStr, gigClash, crossBandClash, blackoutClash }) => {
+                      const mySlot = myResponses[dateStr];
+                      const isChecked = Boolean(mySlot);
+
+                      return (
+                        <div
+                          key={dateStr}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '8px',
+                            padding: '8px 10px',
+                            borderRadius: '5px',
+                            backgroundColor: isChecked ? '#1e2b24' : '#222',
+                            border: isChecked ? '1px solid #2e7d32' : '1px solid #333'
+                          }}
+                        >
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', minWidth: '155px' }}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => handleTogglePollDay(poll, dateStr)}
+                            />
+                            <span style={{ fontWeight: 'bold', color: isChecked ? '#fff' : '#bbb', fontSize: '0.92em' }}>
+                              {new Date(dateStr).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+                            </span>
+                          </label>
+
+                          {gigClash && (
+                            <span style={{ fontSize: '0.75em', color: '#ef5350', fontWeight: 'bold' }}>
+                              🎸 Gig: {gigClash.venue}
+                            </span>
+                          )}
+                          {crossBandClash.length > 0 && (
+                            <span style={{ fontSize: '0.75em', color: '#ce93d8', fontWeight: 'bold' }}>
+                              ⚠️ Other Band: {crossBandClash.map((c) => `${c.member} (${c.otherBandName})`).join(', ')}
+                            </span>
+                          )}
+                          {blackoutClash.length > 0 && (
+                            <span style={{ fontSize: '0.75em', color: '#ffb74d', fontWeight: 'bold' }}>
+                              🚫 Out: {blackoutClash.map((b) => b.member).join(', ')}
+                            </span>
+                          )}
+
+                          {isChecked ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <span style={{ fontSize: '0.8em', color: '#aaa' }}>From</span>
+                              <input
+                                type="time"
+                                value={mySlot.from}
+                                onChange={(e) => handleUpdatePollTime(poll, dateStr, 'from', e.target.value)}
+                                style={{ backgroundColor: '#2c2c2c', color: '#fff', border: '1px solid #555', borderRadius: '4px', padding: '4px 6px' }}
+                              />
+                              <span style={{ fontSize: '0.8em', color: '#aaa' }}>To</span>
+                              <input
+                                type="time"
+                                value={mySlot.to}
+                                onChange={(e) => handleUpdatePollTime(poll, dateStr, 'to', e.target.value)}
+                                style={{ backgroundColor: '#2c2c2c', color: '#fff', border: '1px solid #555', borderRadius: '4px', padding: '4px 6px' }}
+                              />
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '0.8em', color: '#666' }}>Not selected</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* BAND OVERLAP RESULTS */}
+                <div style={{ marginTop: '14px' }}>
+                  <strong style={{ fontSize: '0.92em', color: '#fff' }}>Band Overlap Summary:</strong>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                    {daySummaries
+                      .filter((d) => d.availableEntries.length > 0)
+                      .map((d) => (
+                        <div
+                          key={`sum-${d.dateStr}`}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '6px',
+                            backgroundColor: d.isFullBandMatch ? 'rgba(27, 94, 32, 0.35)' : '#252525',
+                            border: d.isFullBandMatch ? '1px solid #4caf50' : '1px solid #383838',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '10px'
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontWeight: 'bold', color: d.isFullBandMatch ? '#81c784' : '#fff', fontSize: '0.95em' }}>
+                              {d.isFullBandMatch ? '🟢 FULL BAND OVERLAP: ' : '🟡 '}
+                              {new Date(d.dateStr).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+                              {d.overlapFrom && d.overlapTo
+                                ? ` • ${d.overlapFrom} – ${d.overlapTo} (${(d.overlapMins / 60).toFixed(1)} hrs)`
+                                : ' • Times do not overlap'}
+                            </div>
+                            <div style={{ fontSize: '0.8em', color: '#bbb', marginTop: '3px' }}>
+                              {d.availableEntries.map((e) => `${e.member} (${e.slot.from}–${e.slot.to})`).join(' • ')}
+                            </div>
+                            {d.missingMembers.length > 0 && (
+                              <div style={{ fontSize: '0.78em', color: '#ffb74d', marginTop: '2px' }}>
+                                Waiting on / unavailable: {d.missingMembers.join(', ')}
+                              </div>
+                            )}
+                          </div>
+
+                          {d.overlapFrom && d.overlapTo && (
+                            <button
+                              type="button"
+                              onClick={() => handleBookFromPoll(poll, d.dateStr, d.overlapFrom, d.overlapTo)}
+                              style={{
+                                backgroundColor: d.isFullBandMatch ? '#1b5e20' : '#455a64',
+                                color: '#fff',
+                                border: 'none',
+                                padding: '8px 12px',
+                                borderRadius: '4px',
+                                fontWeight: 'bold',
+                                fontSize: '0.82em',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ✓ Book This Slot
+                            </button>
+                          )}
+                        </div>
+                      ))}
+
+                    {daySummaries.every((d) => d.availableEntries.length === 0) && (
+                      <p style={{ fontSize: '0.85em', color: '#888', margin: 0 }}>
+                        No days ticked yet—tick your free days above to start finding an overlap.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           <div style={styles.form}>
             <h3>Book a {currentBand.name} Rehearsal</h3>
             <form onSubmit={handleAddRehearsal}>
@@ -3220,7 +3634,7 @@ const App = () => {
             <div style={styles.inputGroup}>
               <input
                 type="text"
-                placeholder="Setlist Name (e.g. Bourne Festival 45-Min Slot)"
+                placeholder="Setlist Name (e.g. Set 1, Pub Gig, 45-Min Slot)"
                 style={styles.flexInput}
                 value={setlistTitle}
                 onChange={(e) => setSetlistTitle(e.target.value)}
@@ -3279,8 +3693,22 @@ const App = () => {
                     </div>
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <button type="button" style={styles.actionButton} onClick={() => handleOpenLyricsModal(song)}>🎸</button>
-                      <button type="button" style={styles.actionButton} onClick={() => moveSetlistItem(idx, -1)}>↑</button>
-                      <button type="button" style={styles.actionButton} onClick={() => moveSetlistItem(idx, 1)}>↓</button>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        style={{ ...styles.actionButton, opacity: idx === 0 ? 0.35 : 1 }}
+                        onClick={() => moveSetlistItem(idx, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === setlistItems.length - 1}
+                        style={{ ...styles.actionButton, opacity: idx === setlistItems.length - 1 ? 0.35 : 1 }}
+                        onClick={() => moveSetlistItem(idx, 1)}
+                      >
+                        ↓
+                      </button>
                       <button type="button" style={{ ...styles.actionButton, color: '#ef5350' }} onClick={() => removeSetlistItem(idx)}>✕</button>
                     </div>
                   </div>
