@@ -557,6 +557,8 @@ const minutesToTime = (mins) => {
 };
 
 const App = () => {
+  const APP_VERSION = 'v2.4';
+
   const urlParams = new URLSearchParams(window.location.search);
   const isPartnerView = urlParams.get('view') === 'partners';
   const requestedPartnerBand = urlParams.get('band');
@@ -584,7 +586,57 @@ const App = () => {
     bands: ['dirty-pop']
   });
 
-  const [activeTab, setActiveTab] = useState('enquiries');
+  // 6-Tab Navigation + Sub-Views
+  const [activeTab, setActiveTab] = useState('gigs'); // 'gigs' | 'rehearsals' | 'calendar' | 'songs' | 'docs' | 'roster'
+  const [gigsSubView, setGigsSubView] = useState('enquiries'); // 'enquiries' | 'confirmed' | 'past' | 'declined'
+  const [songsSubView, setSongsSubView] = useState('setlists'); // 'setlists' | 'repertoire'
+
+  // Offline & Update Status States
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => localStorage.getItem('multiBandLastSynced') || '');
+
+  useEffect(() => {
+    const onUpdate = () => setUpdateAvailable(true);
+    window.addEventListener('bandAppUpdateReady', onUpdate);
+    return () => window.removeEventListener('bandAppUpdateReady', onUpdate);
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const verifyConnection = async () => {
+      if (!navigator.onLine) {
+        if (isMounted) setIsOnline(false);
+        return;
+      }
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(`/manifest.json?ping=${Date.now()}`, {
+          method: 'HEAD',
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        if (isMounted) setIsOnline(res.ok);
+      } catch {
+        if (isMounted) setIsOnline(false);
+      }
+    };
+
+    verifyConnection();
+    window.addEventListener('online', verifyConnection);
+    window.addEventListener('offline', () => setIsOnline(false));
+    const intervalId = setInterval(verifyConnection, 15000);
+
+    return () => {
+      isMounted = false;
+      window.removeEventListener('online', verifyConnection);
+      window.removeEventListener('offline', () => setIsOnline(false));
+      clearInterval(intervalId);
+    };
+  }, []);
 
   // --- DATA STATES ---
   const [gigs, setGigs] = useState([]);
@@ -761,7 +813,7 @@ const App = () => {
   // Sync tabs & full-screen overlays with mobile phone Back button
   const navigateTab = (nextTab) => {
     setActiveTab(nextTab);
-    if (nextTab !== 'enquiries') {
+    if (nextTab !== 'gigs') {
       window.history.pushState({ view: 'tab', tab: nextTab }, '');
     }
   };
@@ -784,10 +836,10 @@ const App = () => {
         return;
       }
 
-      if (activeTab !== 'enquiries') {
+      if (activeTab !== 'gigs') {
         setEditingGigId(null);
         setEditingRehearsalId(null);
-        setActiveTab('enquiries');
+        setActiveTab('gigs');
       }
     };
 
@@ -804,6 +856,12 @@ const App = () => {
     if (isPartnerView) {
       return () => unsubGigs();
     }
+
+    const recordServerSync = () => {
+      const stamp = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      setLastSyncedAt(stamp);
+      localStorage.setItem('multiBandLastSynced', stamp);
+    };
 
     const qRehearsals = query(collection(db, 'rehearsals'), orderBy('date'));
     const unsubRehearsals = onSnapshot(qRehearsals, (snapshot) => {
@@ -823,11 +881,13 @@ const App = () => {
     const qSongs = query(collection(db, 'songs'));
     const unsubSongs = onSnapshot(qSongs, (snapshot) => {
       setSongs(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+      if (!snapshot.metadata.fromCache) recordServerSync();
     });
 
     const qSetlists = query(collection(db, 'setlists'), orderBy('updatedAt', 'desc'));
     const unsubSetlists = onSnapshot(qSetlists, (snapshot) => {
       setSavedSetlists(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+      if (!snapshot.metadata.fromCache) recordServerSync();
     });
 
     const qDocs = query(collection(db, 'documents'), orderBy('uploadDate', 'desc'));
@@ -1056,7 +1116,8 @@ const App = () => {
         availability
       });
       setNewGig({ date: '', startTime: '', venue: '', customVenue: '', details: '', pay: '' });
-      setActiveTab('enquiries');
+      setGigsSubView('enquiries');
+      setActiveTab('gigs');
     } catch (error) {
       alert("Save failed: " + error.message);
     }
@@ -1067,7 +1128,7 @@ const App = () => {
   };
 
   const deleteGig = async (id) => {
-    if (activeTab === 'enquiries') {
+    if (gigsSubView === 'enquiries') {
       if (window.confirm("Move this enquiry to Declined?")) {
         await updateDoc(doc(db, 'gigs', id), { declined: true, declinedAt: Date.now() });
       }
@@ -1083,7 +1144,8 @@ const App = () => {
         declinedAt: null,
         unavailableSince: null
       });
-      setActiveTab('enquiries');
+      setGigsSubView('enquiries');
+      setActiveTab('gigs');
     }
   };
 
@@ -1603,7 +1665,7 @@ const App = () => {
         setEditingSetlistId(refDoc.id);
       }
       setSelectedSetlistSongIds(validIds);
-      alert('Setlist saved! Available in both Setlist and Docs.');
+      alert('Setlist saved! Available in both Setlists and Docs.');
     } catch (err) {
       alert('Failed to save setlist: ' + err.message);
     }
@@ -1618,6 +1680,7 @@ const App = () => {
     );
     setSelectedSetlistSongIds(validIds);
     setPlayedSetlistIndices([]);
+    setSongsSubView('setlists');
     setActiveTab('songs');
   };
 
@@ -1675,7 +1738,19 @@ const App = () => {
     container: { backgroundColor: '#121212', color: '#e0e0e0', minHeight: '100vh', padding: '20px', fontFamily: 'Arial, sans-serif' },
     header: { borderBottom: `2px solid ${accent}`, paddingBottom: '12px', textTransform: 'uppercase', letterSpacing: '1.5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' },
     navBar: { display: 'flex', gap: '8px', margin: '20px 0', overflowX: 'auto', paddingBottom: '5px' },
-    navBtn: (isActive) => ({ flex: 1, minWidth: '95px', padding: '11px', fontSize: '14px', cursor: 'pointer', backgroundColor: isActive ? accent : '#2c2c2c', color: '#fff', border: 'none', borderRadius: '5px', fontWeight: 'bold' }),
+    navBtn: (isActive) => ({
+      flex: '1 0 auto',
+      minWidth: 'max-content',
+      padding: '11px 12px',
+      fontSize: '14px',
+      cursor: 'pointer',
+      backgroundColor: isActive ? accent : '#2c2c2c',
+      color: '#fff',
+      border: 'none',
+      borderRadius: '5px',
+      fontWeight: 'bold',
+      whiteSpace: 'nowrap'
+    }),
     form: { backgroundColor: '#1e1e1e', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #333' },
     input: { display: 'block', width: '100%', padding: '10px', margin: '10px 0', backgroundColor: '#2c2c2c', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' },
     inputGroup: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
@@ -1821,7 +1896,7 @@ const App = () => {
             })}
           </div>
 
-          {activeTab === 'enquiries' && currentUser && (
+          {activeTab === 'gigs' && gigsSubView === 'enquiries' && currentUser && (
             <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
               <button
                 onClick={() => setAvailability(gig.id, 'Available')}
@@ -1858,7 +1933,7 @@ const App = () => {
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '15px', paddingTop: '12px', borderTop: '1px solid #333' }}>
-          {activeTab === 'declined' && (
+          {activeTab === 'gigs' && gigsSubView === 'declined' && (
             <button
               style={{ ...styles.actionButton, color: '#4caf50', borderColor: '#4caf50' }}
               onClick={() => reinstateGig(gig.id)}
@@ -1868,7 +1943,7 @@ const App = () => {
           )}
           <button style={styles.actionButton} onClick={() => handleEditClick(gig)}>Edit</button>
           <button style={styles.actionButton} onClick={() => deleteGig(gig.id)}>
-            {activeTab === 'enquiries' ? 'Decline' : 'Delete'}
+            {activeTab === 'gigs' && gigsSubView === 'enquiries' ? 'Decline' : 'Delete'}
           </button>
         </div>
       </div>
@@ -2904,7 +2979,7 @@ const App = () => {
         </div>
       )}
 
-      {/* HEADER + BAND SWITCHER */}
+      {/* HEADER + BAND SWITCHER + ONLINE/SYNC STATUS */}
       <div style={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '15px', flexWrap: 'wrap' }}>
           <img src={currentBand.logo} alt={currentBand.name} style={{ height: '65px', objectFit: 'contain' }} />
@@ -2935,34 +3010,230 @@ const App = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '0.9em' }}><strong>{currentUser}</strong></span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', textTransform: 'none', letterSpacing: 'normal' }}>
+          <span
+            style={{
+              padding: '3px 8px',
+              borderRadius: '12px',
+              fontSize: '0.75em',
+              fontWeight: 'bold',
+              backgroundColor: isOnline ? 'rgba(27, 94, 32, 0.35)' : 'rgba(230, 81, 0, 0.45)',
+              color: isOnline ? '#81c784' : '#ffb74d',
+              border: `1px solid ${isOnline ? '#2e7d32' : '#ef6c00'}`
+            }}
+            title={isOnline ? 'Connected & syncing live' : 'No signal — running from offline stage cache'}
+          >
+            {isOnline
+              ? `🟢 Online (${APP_VERSION}${lastSyncedAt ? ` • Synced ${lastSyncedAt}` : ''})`
+              : `🟠 Offline Cache (${APP_VERSION}${lastSyncedAt ? ` • Synced ${lastSyncedAt}` : ''})`}
+          </span>
+          <span style={{ fontSize: '0.85em' }}><strong>{currentUser}</strong></span>
           <button style={styles.actionButton} onClick={handleLogout}>Sign Out</button>
         </div>
       </div>
 
-      {/* TAB NAVIGATION (WIRED TO MOBILE BACK BUTTON) */}
+      {/* NEW APP VERSION BANNER */}
+      {updateAvailable && (
+        <div
+          style={{
+            backgroundColor: '#0277bd',
+            color: '#fff',
+            padding: '10px 14px',
+            borderRadius: '6px',
+            marginTop: '14px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            fontWeight: 'bold',
+            fontSize: '0.9em'
+          }}
+        >
+          <span>🔄 A newer version of the app is ready!</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              backgroundColor: '#fff',
+              color: '#0277bd',
+              border: 'none',
+              padding: '6px 12px',
+              borderRadius: '4px',
+              fontWeight: 'bold',
+              cursor: 'pointer'
+            }}
+          >
+            Update Now
+          </button>
+        </div>
+      )}
+
+      {/* COMPACT 6-TAB NAVIGATION */}
       <div style={styles.navBar}>
-        <button style={styles.navBtn(activeTab === 'enquiries')} onClick={() => navigateTab('enquiries')}>
-          ⏳ Enquiries ({enquiryGigs.length})
-        </button>
-        <button style={styles.navBtn(activeTab === 'confirmed')} onClick={() => navigateTab('confirmed')}>
-          ✅ Confirmed ({confirmedGigs.length})
+        <button style={styles.navBtn(activeTab === 'gigs')} onClick={() => navigateTab('gigs')}>
+          🎸 Gigs ({confirmedGigs.length})
         </button>
         <button style={styles.navBtn(activeTab === 'rehearsals')} onClick={() => navigateTab('rehearsals')}>
           🎤 Rehearsals ({upcomingRehearsals.length})
         </button>
-        <button style={styles.navBtn(activeTab === 'past')} onClick={() => navigateTab('past')}>🕰️ Past</button>
-        <button style={styles.navBtn(activeTab === 'calendar')} onClick={() => navigateTab('calendar')}>📅 Calendar</button>
-        <button style={styles.navBtn(activeTab === 'songs')} onClick={() => navigateTab('songs')}>🎵 Setlist</button>
-        <button style={styles.navBtn(activeTab === 'docs')} onClick={() => navigateTab('docs')}>📄 Docs</button>
-        <button style={styles.navBtn(activeTab === 'declined')} onClick={() => navigateTab('declined')}>
-          ❌ Declined ({declinedGigs.length})
+        <button style={styles.navBtn(activeTab === 'calendar')} onClick={() => navigateTab('calendar')}>
+          📅 Calendar
+        </button>
+        <button style={styles.navBtn(activeTab === 'songs')} onClick={() => navigateTab('songs')}>
+          🎵 Setlist
+        </button>
+        <button style={styles.navBtn(activeTab === 'docs')} onClick={() => navigateTab('docs')}>
+          📄 Docs
         </button>
         <button style={styles.navBtn(activeTab === 'roster')} onClick={() => navigateTab('roster')}>
           👥 Roster
         </button>
       </div>
+
+      {/* VIEW: GIGS (CONSOLIDATED SUB-VIEWS: ENQUIRIES, CONFIRMED, PAST, DECLINED) */}
+      {activeTab === 'gigs' && (
+        <>
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setGigsSubView('enquiries')}
+              style={{
+                flex: 1,
+                minWidth: '125px',
+                padding: '10px',
+                borderRadius: '6px',
+                border: gigsSubView === 'enquiries' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: gigsSubView === 'enquiries' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.88em',
+                cursor: 'pointer'
+              }}
+            >
+              ⏳ Enquiries ({enquiryGigs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setGigsSubView('confirmed')}
+              style={{
+                flex: 1,
+                minWidth: '125px',
+                padding: '10px',
+                borderRadius: '6px',
+                border: gigsSubView === 'confirmed' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: gigsSubView === 'confirmed' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.88em',
+                cursor: 'pointer'
+              }}
+            >
+              ✅ Confirmed ({confirmedGigs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setGigsSubView('past')}
+              style={{
+                flex: 1,
+                minWidth: '105px',
+                padding: '10px',
+                borderRadius: '6px',
+                border: gigsSubView === 'past' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: gigsSubView === 'past' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.88em',
+                cursor: 'pointer'
+              }}
+            >
+              🕰️ Past ({pastGigs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setGigsSubView('declined')}
+              style={{
+                flex: 1,
+                minWidth: '115px',
+                padding: '10px',
+                borderRadius: '6px',
+                border: gigsSubView === 'declined' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: gigsSubView === 'declined' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.88em',
+                cursor: 'pointer'
+              }}
+            >
+              ❌ Declined ({declinedGigs.length})
+            </button>
+          </div>
+
+          {gigsSubView === 'enquiries' && (
+            <>
+              <div style={styles.form}>
+                <h3>Add New Gig Enquiry ({currentBand.name})</h3>
+                <form onSubmit={handleAddGig}>
+                  <div style={styles.inputGroup}>
+                    <input type="date" style={styles.flexInput} value={newGig.date} onChange={(e) => setNewGig({ ...newGig, date: e.target.value })} required />
+                    <input type="time" style={styles.flexInput} value={newGig.startTime} onChange={(e) => setNewGig({ ...newGig, startTime: e.target.value })} />
+                  </div>
+
+                  {blackoutConflicts.length > 0 && (
+                    <div style={{ backgroundColor: '#f57f17', color: '#000', padding: '10px', borderRadius: '4px', marginTop: '5px', fontWeight: 'bold', fontSize: '0.9em' }}>
+                      ⚠️ Blackout on this date: {blackoutConflicts.map((b) => `${b.member}${b.reason ? ` (${b.reason})` : ''}`).join(', ')}
+                    </div>
+                  )}
+
+                  {newGigCrossBandClashes.length > 0 && (
+                    <div style={{ backgroundColor: '#6a1b9a', color: '#fff', padding: '10px', borderRadius: '4px', marginTop: '5px', fontWeight: 'bold', fontSize: '0.9em' }}>
+                      ⚠️ Cross-Band Clash: {newGigCrossBandClashes.map((c) => `${c.member} is already ${c.isConfirmed ? 'confirmed' : 'in enquiries'} with ${c.otherBandName} (${c.venue})`).join(' • ')}
+                    </div>
+                  )}
+
+                  <select style={styles.input} value={newGig.venue} onChange={(e) => setNewGig({ ...newGig, venue: e.target.value })} required>
+                    <option value="" disabled>Select a venue...</option>
+                    {popularVenues.map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                  {newGig.venue === "Other/Custom Venue..." && (
+                    <input type="text" placeholder="Custom Venue Name" style={styles.input} value={newGig.customVenue} onChange={(e) => setNewGig({ ...newGig, customVenue: e.target.value })} required />
+                  )}
+                  <input type="text" placeholder="Pay (e.g., £300)" style={styles.input} value={newGig.pay} onChange={(e) => setNewGig({ ...newGig, pay: e.target.value })} />
+                  <input type="text" placeholder="Details (e.g., Load in at 6pm)" style={styles.input} value={newGig.details} onChange={(e) => setNewGig({ ...newGig, details: e.target.value })} />
+                  <button type="submit" style={styles.button}>Add Gig &amp; Notify Band</button>
+                </form>
+              </div>
+
+              <h2>Gig Enquiries ({enquiryGigs.length})</h2>
+              {enquiryGigs.length === 0 ? <p style={{ color: '#aaa' }}>No pending gig enquiries.</p> : null}
+              {enquiryGigs.map(renderGigCard)}
+            </>
+          )}
+
+          {gigsSubView === 'confirmed' && (
+            <>
+              <h2>Confirmed Gigs ({confirmedGigs.length})</h2>
+              {confirmedGigs.length === 0 ? <p style={{ color: '#aaa' }}>No confirmed gigs yet.</p> : null}
+              {confirmedGigs.map(renderGigCard)}
+            </>
+          )}
+
+          {gigsSubView === 'past' && (
+            <>
+              <h2>Past Gigs ({pastGigs.length})</h2>
+              {pastGigs.length === 0 ? <p style={{ color: '#aaa' }}>No past gigs recorded yet.</p> : null}
+              {pastGigs.map(renderGigCard)}
+            </>
+          )}
+
+          {gigsSubView === 'declined' && (
+            <>
+              <h2>Declined Gigs ({declinedGigs.length})</h2>
+              {declinedGigs.length === 0 ? <p style={{ color: '#aaa' }}>No declined gigs archived yet.</p> : null}
+              {declinedGigs.map(renderGigCard)}
+            </>
+          )}
+        </>
+      )}
 
       {/* VIEW: REHEARSALS */}
       {activeTab === 'rehearsals' && (
@@ -3403,368 +3674,462 @@ const App = () => {
         </ol>
       </div>
 
-      {/* VIEW: SONGS, CHORDS & TIMED SETLIST BUILDER */}
+      {/* VIEW: SETLISTS & REPERTOIRE SUB-TOGGLE */}
       {activeTab === 'songs' && (
         <>
-          {effectiveBandId === 'cult-fiction' && (
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
             <button
               type="button"
-              onClick={handleSeedCultSongs}
-              style={{ ...styles.button, backgroundColor: '#00838f', marginBottom: '15px' }}
+              onClick={() => setSongsSubView('setlists')}
+              style={{
+                flex: 1,
+                padding: '12px',
+                borderRadius: '6px',
+                border: songsSubView === 'setlists' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: songsSubView === 'setlists' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.95em',
+                cursor: 'pointer'
+              }}
             >
-              ⚡ Load Top 20 Cult Classics into Active Repertoire
+              📋 Setlists ({bandSetlists.length})
             </button>
-          )}
-
-          <div style={styles.form}>
-            <h3>Add to {currentBand.name} Song Database</h3>
-
-            <form onSubmit={handleAddSong} style={styles.inputGroup}>
-              <input type="text" placeholder="Song Title" style={styles.flexInput} value={newSong.title} onChange={(e) => setNewSong({ ...newSong, title: e.target.value })} required />
-              <input type="text" placeholder="Original Artist" style={styles.flexInput} value={newSong.artist} onChange={(e) => setNewSong({ ...newSong, artist: e.target.value })} />
-              <input type="text" placeholder="Length (mm:ss, e.g. 3:45)" style={{ ...styles.flexInput, maxWidth: '170px' }} value={newSong.durationInput} onChange={(e) => setNewSong({ ...newSong, durationInput: e.target.value })} />
-              <select
-                style={{ ...styles.flexInput, maxWidth: '130px' }}
-                value={newSong.capo}
-                onChange={(e) => setNewSong({ ...newSong, capo: Number(e.target.value) })}
-              >
-                {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((fret) => (
-                  <option key={fret} value={fret}>
-                    {fret === 0 ? 'No Capo' : `Capo ${fret}`}
-                  </option>
-                ))}
-              </select>
-              <select style={styles.input} value={newSong.status} onChange={(e) => setNewSong({ ...newSong, status: e.target.value })}>
-                <option value="Idea">Song Idea (Pitch to the band)</option>
-                <option value="Active">Active Repertoire (We can play this)</option>
-              </select>
-              <button type="submit" style={{ ...styles.button, flex: 1, marginTop: '10px' }}>Add Song</button>
-            </form>
+            <button
+              type="button"
+              onClick={() => setSongsSubView('repertoire')}
+              style={{
+                flex: 1,
+                padding: '12px',
+                borderRadius: '6px',
+                border: songsSubView === 'repertoire' ? `2px solid ${accent}` : '1px solid #444',
+                backgroundColor: songsSubView === 'repertoire' ? accent : '#1e1e1e',
+                color: '#fff',
+                fontWeight: 'bold',
+                fontSize: '0.95em',
+                cursor: 'pointer'
+              }}
+            >
+              🎸 Repertoire &amp; Ideas ({activeSongs.length} / {ideaSongs.length})
+            </button>
           </div>
 
-          <h2>Song Ideas ({ideaSongs.length})</h2>
-          {ideaSongs.length === 0 && <p style={{ color: '#aaa' }}>No song ideas pitched yet.</p>}
-          {ideaSongs.map((song) => {
-            const votes = song.votes || [];
-            const noVotes = song.noVotes || [];
-            const hasVotedYes = votes.includes(currentUser);
-            const hasVotedNo = noVotes.includes(currentUser);
-
-            return (
-              <div key={song.id} style={styles.card('#2196f3')}>
-                <button style={{ ...styles.actionButton, position: 'absolute', right: '20px', top: '20px' }} onClick={() => deleteSong(song.id)}>Delete</button>
-                <h3 style={{ margin: '0 0 5px 0' }}>
-                  {song.title} <span style={{ fontSize: '0.7em', color: '#888' }}>by {song.artist}</span>
-                  {song.durationSec > 0 && <span style={{ fontSize: '0.7em', color: '#aaa', marginLeft: '10px' }}>⏱️ {formatSeconds(song.durationSec)}</span>}
-                </h3>
-                <p style={{ margin: 0, fontSize: '0.9em', color: '#aaa' }}>Suggested by: {song.suggestedBy}</p>
-
-                <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
-                  <button
-                    onClick={() => toggleSongVote(song, 'yes')}
-                    style={{
-                      backgroundColor: hasVotedYes ? '#1b5e20' : 'transparent',
-                      color: hasVotedYes ? '#fff' : '#4caf50',
-                      border: '1px solid #4caf50',
-                      padding: '5px 15px',
-                      borderRadius: '20px',
-                      cursor: 'pointer',
-                      fontWeight: 'bold',
-                      fontSize: '0.9em'
-                    }}
-                  >
-                    👍 Yes ({votes.length})
-                  </button>
-                  <button
-                    onClick={() => toggleSongVote(song, 'no')}
-                    style={{
-                      backgroundColor: hasVotedNo ? '#b71c1c' : 'transparent',
-                      color: hasVotedNo ? '#fff' : '#ef5350',
-                      border: '1px solid #ef5350',
-                      padding: '5px 15px',
-                      borderRadius: '20px',
-                      cursor: 'pointer',
-                      fontWeight: 'bold',
-                      fontSize: '0.9em'
-                    }}
-                  >
-                    👎 No ({noVotes.length})
-                  </button>
+          {/* SUB-VIEW 1: SETLISTS */}
+          {songsSubView === 'setlists' && (
+            <>
+              <div style={styles.form}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                  <h3 style={{ margin: 0 }}>
+                    {currentBand.name} Setlist Builder {editingSetlistId ? `(Editing: ${setlistTitle})` : ''}
+                  </h3>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={handleNewBlankSetlist}
+                      style={styles.actionButton}
+                    >
+                      + New Blank Set
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveSetlist}
+                      style={{ ...styles.actionButton, backgroundColor: '#1b5e20', borderColor: '#1b5e20', color: '#fff', fontWeight: 'bold' }}
+                    >
+                      💾 {editingSetlistId ? 'Update Saved Setlist' : 'Save Setlist'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      style={{ ...styles.actionButton, backgroundColor: '#263238', color: '#fff' }}
+                    >
+                      🖨️ Print Setlist
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.history.pushState({ view: 'stageSetlist' }, '');
+                        setIsSetlistFullscreen(true);
+                      }}
+                      disabled={setlistItems.length === 0}
+                      style={{
+                        ...styles.actionButton,
+                        backgroundColor: setlistItems.length === 0 ? '#2c2c2c' : accent,
+                        borderColor: setlistItems.length === 0 ? '#444' : accent,
+                        color: '#fff',
+                        fontWeight: 'bold',
+                        opacity: setlistItems.length === 0 ? 0.5 : 1
+                      }}
+                    >
+                      📺 Full Screen
+                    </button>
+                  </div>
                 </div>
 
-                {votes.length >= 1 && (
-                  <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
-                    <button
-                      onClick={() => handleAddToSet(song)}
-                      style={{ flex: 1, backgroundColor: '#1b5e20', color: 'white', padding: '8px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
-                    >
-                      Move to Active Repertoire
-                    </button>
-                    <button
-                      onClick={() => handleRejectSong(song.id, song.title)}
-                      style={{ flex: 1, backgroundColor: '#d32f2f', color: 'white', padding: '8px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
-                    >
-                      Scrap Song
-                    </button>
+                <div style={styles.inputGroup}>
+                  <input
+                    type="text"
+                    placeholder="Setlist Name (e.g. Set 1, Pub Gig, 45-Min Slot)"
+                    style={styles.flexInput}
+                    value={setlistTitle}
+                    onChange={(e) => setSetlistTitle(e.target.value)}
+                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 0' }}>
+                    <label style={{ fontSize: '0.85em', color: '#aaa' }}>Slot Target (mins):</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="240"
+                      value={targetMinutes}
+                      onChange={(e) => setTargetMinutes(e.target.value)}
+                      style={{ ...styles.input, width: '85px', margin: 0 }}
+                    />
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: '4px',
+                    marginBottom: '12px',
+                    fontWeight: 'bold',
+                    backgroundColor: isOverTarget ? '#b71c1c' : '#1b5e20',
+                    color: '#fff'
+                  }}
+                >
+                  {setlistTitle || 'Setlist'}: {formatSeconds(totalSetSeconds)} / {formatSeconds(targetSeconds)} ({setlistItems.length} songs)
+                  {isOverTarget ? ' — OVER TARGET TIME!' : ''}
+                </div>
+
+                {setlistItems.length === 0 ? (
+                  <p style={{ color: '#aaa', fontSize: '0.9em' }}>
+                    Load a saved setlist below or tap any song in <strong>Quick-Add from Repertoire</strong> to build a run order.
+                  </p>
+                ) : (
+                  <div>
+                    {setlistItems.map((song, idx) => (
+                      <div
+                        key={`${song.id}-${idx}`}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px',
+                          backgroundColor: '#2c2c2c',
+                          borderRadius: '4px',
+                          marginBottom: '8px',
+                          gap: '10px'
+                        }}
+                      >
+                        <div>
+                          <strong>{idx + 1}. {song.title}</strong>
+                          <span style={{ color: '#aaa', fontSize: '0.85em', marginLeft: '8px' }}>
+                            ({formatSeconds(song.durationSec)})
+                            {song.capo > 0 ? ` • Capo ${song.capo}` : ''}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button type="button" style={styles.actionButton} onClick={() => handleOpenLyricsModal(song)}>🎸</button>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            style={{ ...styles.actionButton, opacity: idx === 0 ? 0.35 : 1 }}
+                            onClick={() => moveSetlistItem(idx, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === setlistItems.length - 1}
+                            style={{ ...styles.actionButton, opacity: idx === setlistItems.length - 1 ? 0.35 : 1 }}
+                            onClick={() => moveSetlistItem(idx, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button type="button" style={{ ...styles.actionButton, color: '#ef5350' }} onClick={() => removeSetlistItem(idx)}>✕</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* SAVED SETLISTS LIST */}
+                {bandSetlists.length > 0 && (
+                  <div style={{ marginTop: '20px', paddingTop: '15px', borderTop: '1px solid #333' }}>
+                    <h4 style={{ margin: '0 0 10px 0' }}>Saved {currentBand.name} Setlists ({bandSetlists.length})</h4>
+                    {bandSetlists.map((sl) => (
+                      <div
+                        key={sl.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px',
+                          backgroundColor: '#252525',
+                          borderRadius: '4px',
+                          marginBottom: '8px',
+                          flexWrap: 'wrap',
+                          gap: '8px'
+                        }}
+                      >
+                        <div>
+                          <strong>{sl.title}</strong>
+                          <span style={{ color: '#aaa', fontSize: '0.85em', marginLeft: '10px' }}>
+                            {formatSeconds(sl.totalSeconds)} / {sl.targetMinutes}m • {(sl.songIds || []).length} songs
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            style={{ ...styles.actionButton, backgroundColor: accent, borderColor: accent, color: '#fff', fontWeight: 'bold' }}
+                            onClick={() => {
+                              handleLoadSetlist(sl);
+                              window.history.pushState({ view: 'stageSetlist' }, '');
+                              setIsSetlistFullscreen(true);
+                            }}
+                          >
+                            📺 Full Screen
+                          </button>
+                          <button type="button" style={styles.actionButton} onClick={() => handleLoadSetlist(sl)}>
+                            Load / Edit
+                          </button>
+                          <button type="button" style={{ ...styles.actionButton, color: '#ef5350' }} onClick={() => handleDeleteSavedSetlist(sl.id, sl.title)}>
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
-            );
-          })}
 
-          {(bandSongs.some((s) => !s.durationSec || s.durationSec <= 0) ||
-            activeSongs.some((s) => !s.lyrics || !s.lyrics.trim())) && (
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
-              {bandSongs.some((s) => !s.durationSec || s.durationSec <= 0) && (
-                <button
-                  type="button"
-                  onClick={handleAutoFillSongLengths}
-                  disabled={isFetchingDurations}
-                  style={{ ...styles.button, flex: 1, minWidth: '220px', backgroundColor: '#00838f', marginTop: 0 }}
-                >
-                  {isFetchingDurations
-                    ? '⏳ Looking up song lengths...'
-                    : '⚡ Auto-Fill Missing Song Lengths'}
-                </button>
-              )}
-
-              {activeSongs.some((s) => !s.lyrics || !s.lyrics.trim()) && (
-                <button
-                  type="button"
-                  onClick={handleAutoFillRepertoireLyrics}
-                  disabled={isFetchingLyrics}
-                  style={{ ...styles.button, flex: 1, minWidth: '220px', backgroundColor: '#4527a0', marginTop: 0 }}
-                >
-                  {isFetchingLyrics
-                    ? '⏳ Importing lyrics...'
-                    : '📜 Auto-Fill Missing Lyrics'}
-                </button>
-              )}
-            </div>
+              {/* COMPACT QUICK-ADD PICKER FROM ACTIVE REPERTOIRE */}
+              <div style={styles.form}>
+                <h3 style={{ marginTop: 0 }}>Quick-Add from {currentBand.name} Repertoire ({activeSongs.length})</h3>
+                {activeSongs.length === 0 ? (
+                  <p style={{ color: '#aaa', margin: 0 }}>
+                    No active songs yet—switch to <strong>🎸 Repertoire &amp; Ideas</strong> above to add songs.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                    {activeSongs.map((song) => {
+                      const inCurrentSetCount = selectedSetlistSongIds.filter((id) => id === song.id).length;
+                      return (
+                        <button
+                          key={`quick-${song.id}`}
+                          type="button"
+                          onClick={() => addSongToSetlist(song.id)}
+                          style={{
+                            padding: '7px 11px',
+                            borderRadius: '5px',
+                            border: inCurrentSetCount > 0 ? '1px solid #4caf50' : '1px solid #444',
+                            backgroundColor: inCurrentSetCount > 0 ? 'rgba(27, 94, 32, 0.35)' : '#262626',
+                            color: '#fff',
+                            fontSize: '0.85em',
+                            cursor: 'pointer',
+                            textAlign: 'left'
+                          }}
+                        >
+                          + {song.title}{' '}
+                          <span style={{ color: '#aaa', fontSize: '0.85em' }}>
+                            ({formatSeconds(song.durationSec)})
+                          </span>
+                          {inCurrentSetCount > 0 && (
+                            <span style={{ marginLeft: '6px', color: '#81c784', fontWeight: 'bold' }}>
+                              ✓{inCurrentSetCount > 1 ? `×${inCurrentSetCount}` : ''}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
-          <h2>Current Repertoire ({activeSongs.length})</h2>
-          {activeSongs.length === 0 && <p style={{ color: '#aaa' }}>No active songs added yet.</p>}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '12px', marginBottom: '30px' }}>
-            {activeSongs.map((song) => {
-              const hasChords = /\[[^\]]+\]/.test(song.lyrics || '');
-              return (
-                <div key={song.id} style={{ ...styles.card('#4caf50'), marginBottom: 0, padding: '15px' }}>
-                  <button style={{ ...styles.actionButton, position: 'absolute', right: '10px', top: '10px', padding: '2px 6px' }} onClick={() => deleteSong(song.id)}>✕</button>
-                  <h4 style={{ margin: '0 24px 4px 0', fontSize: '1.05em' }}>{song.title}</h4>
-                  <p style={{ margin: '0 0 8px 0', fontSize: '0.8em', color: '#aaa' }}>
-                    {song.artist} {song.durationSec > 0 ? `• ${formatSeconds(song.durationSec)}` : ''}
-                    {song.capo > 0 ? ` • Capo ${song.capo}` : ''}
-                    {song.transposeSteps ? ` • Key ${song.transposeSteps > 0 ? `+${song.transposeSteps}` : song.transposeSteps}` : ''}
-                  </p>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => addSongToSetlist(song.id)}
-                      style={{ ...styles.actionButton, flex: 1, backgroundColor: '#263238', color: '#fff' }}
-                    >
-                      + Setlist
-                    </button>
-                    <button
-                      onClick={() => handleOpenLyricsModal(song)}
-                      style={{
-                        ...styles.actionButton,
-                        backgroundColor: song.lyrics ? '#311b92' : 'transparent',
-                        borderColor: song.lyrics ? '#673ab7' : '#444',
-                        color: song.lyrics ? '#d1c4e9' : '#aaa'
-                      }}
-                      title="Open Full-Screen Chords & Lyrics"
-                    >
-                      {hasChords ? '🎸 Chords' : song.lyrics ? '📜 Lyrics' : '+ Chords/Lyrics'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* TIMED SETLIST BUILDER */}
-          <div style={styles.form}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <h3 style={{ margin: 0 }}>
-                Timed Setlist Builder {editingSetlistId ? `(Editing: ${setlistTitle})` : ''}
-              </h3>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {/* SUB-VIEW 2: REPERTOIRE & IDEAS */}
+          {songsSubView === 'repertoire' && (
+            <>
+              {effectiveBandId === 'cult-fiction' && (
                 <button
                   type="button"
-                  onClick={handleNewBlankSetlist}
-                  style={styles.actionButton}
+                  onClick={handleSeedCultSongs}
+                  style={{ ...styles.button, backgroundColor: '#00838f', marginBottom: '15px' }}
                 >
-                  + New Blank Set
+                  ⚡ Load Top 20 Cult Classics into Active Repertoire
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSaveSetlist}
-                  style={{ ...styles.actionButton, backgroundColor: '#1b5e20', borderColor: '#1b5e20', color: '#fff', fontWeight: 'bold' }}
-                >
-                  💾 {editingSetlistId ? 'Update Saved Setlist' : 'Save Setlist'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  style={{ ...styles.actionButton, backgroundColor: '#263238', color: '#fff' }}
-                >
-                  🖨️ Print Setlist
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    window.history.pushState({ view: 'stageSetlist' }, '');
-                    setIsSetlistFullscreen(true);
-                  }}
-                  disabled={setlistItems.length === 0}
-                  style={{
-                    ...styles.actionButton,
-                    backgroundColor: setlistItems.length === 0 ? '#2c2c2c' : accent,
-                    borderColor: setlistItems.length === 0 ? '#444' : accent,
-                    color: '#fff',
-                    fontWeight: 'bold',
-                    opacity: setlistItems.length === 0 ? 0.5 : 1
-                  }}
-                >
-                  📺 Full Screen
-                </button>
-              </div>
-            </div>
+              )}
 
-            <div style={styles.inputGroup}>
-              <input
-                type="text"
-                placeholder="Setlist Name (e.g. Set 1, Pub Gig, 45-Min Slot)"
-                style={styles.flexInput}
-                value={setlistTitle}
-                onChange={(e) => setSetlistTitle(e.target.value)}
-              />
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 0' }}>
-                <label style={{ fontSize: '0.85em', color: '#aaa' }}>Slot Target (mins):</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="240"
-                  value={targetMinutes}
-                  onChange={(e) => setTargetMinutes(e.target.value)}
-                  style={{ ...styles.input, width: '85px', margin: 0 }}
-                />
-              </div>
-            </div>
+              <div style={styles.form}>
+                <h3>Add to {currentBand.name} Song Database</h3>
 
-            <div
-              style={{
-                padding: '10px 14px',
-                borderRadius: '4px',
-                marginBottom: '12px',
-                fontWeight: 'bold',
-                backgroundColor: isOverTarget ? '#b71c1c' : '#1b5e20',
-                color: '#fff'
-              }}
-            >
-              {setlistTitle || 'Setlist'}: {formatSeconds(totalSetSeconds)} / {formatSeconds(targetSeconds)} ({setlistItems.length} songs)
-              {isOverTarget ? ' — OVER TARGET TIME!' : ''}
-            </div>
-
-            {setlistItems.length === 0 ? (
-              <p style={{ color: '#aaa', fontSize: '0.9em' }}>Click "+ Setlist" on active songs above to build a timed run order.</p>
-            ) : (
-              <div>
-                {setlistItems.map((song, idx) => (
-                  <div
-                    key={`${song.id}-${idx}`}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '10px',
-                      backgroundColor: '#2c2c2c',
-                      borderRadius: '4px',
-                      marginBottom: '8px',
-                      gap: '10px'
-                    }}
+                <form onSubmit={handleAddSong} style={styles.inputGroup}>
+                  <input type="text" placeholder="Song Title" style={styles.flexInput} value={newSong.title} onChange={(e) => setNewSong({ ...newSong, title: e.target.value })} required />
+                  <input type="text" placeholder="Original Artist" style={styles.flexInput} value={newSong.artist} onChange={(e) => setNewSong({ ...newSong, artist: e.target.value })} />
+                  <input type="text" placeholder="Length (mm:ss, e.g. 3:45)" style={{ ...styles.flexInput, maxWidth: '170px' }} value={newSong.durationInput} onChange={(e) => setNewSong({ ...newSong, durationInput: e.target.value })} />
+                  <select
+                    style={{ ...styles.flexInput, maxWidth: '130px' }}
+                    value={newSong.capo}
+                    onChange={(e) => setNewSong({ ...newSong, capo: Number(e.target.value) })}
                   >
-                    <div>
-                      <strong>{idx + 1}. {song.title}</strong>
-                      <span style={{ color: '#aaa', fontSize: '0.85em', marginLeft: '8px' }}>
-                        ({formatSeconds(song.durationSec)})
-                        {song.capo > 0 ? ` • Capo ${song.capo}` : ''}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <button type="button" style={styles.actionButton} onClick={() => handleOpenLyricsModal(song)}>🎸</button>
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        style={{ ...styles.actionButton, opacity: idx === 0 ? 0.35 : 1 }}
-                        onClick={() => moveSetlistItem(idx, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === setlistItems.length - 1}
-                        style={{ ...styles.actionButton, opacity: idx === setlistItems.length - 1 ? 0.35 : 1 }}
-                        onClick={() => moveSetlistItem(idx, 1)}
-                      >
-                        ↓
-                      </button>
-                      <button type="button" style={{ ...styles.actionButton, color: '#ef5350' }} onClick={() => removeSetlistItem(idx)}>✕</button>
-                    </div>
-                  </div>
-                ))}
+                    {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((fret) => (
+                      <option key={fret} value={fret}>
+                        {fret === 0 ? 'No Capo' : `Capo ${fret}`}
+                      </option>
+                    ))}
+                  </select>
+                  <select style={styles.input} value={newSong.status} onChange={(e) => setNewSong({ ...newSong, status: e.target.value })}>
+                    <option value="Idea">Song Idea (Pitch to the band)</option>
+                    <option value="Active">Active Repertoire (We can play this)</option>
+                  </select>
+                  <button type="submit" style={{ ...styles.button, flex: 1, marginTop: '10px' }}>Add Song</button>
+                </form>
               </div>
-            )}
 
-            {/* SAVED SETLISTS LIST */}
-            {bandSetlists.length > 0 && (
-              <div style={{ marginTop: '20px', paddingTop: '15px', borderTop: '1px solid #333' }}>
-                <h4 style={{ margin: '0 0 10px 0' }}>Saved {currentBand.name} Setlists ({bandSetlists.length})</h4>
-                {bandSetlists.map((sl) => (
-                  <div
-                    key={sl.id}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '10px',
-                      backgroundColor: '#252525',
-                      borderRadius: '4px',
-                      marginBottom: '8px',
-                      flexWrap: 'wrap',
-                      gap: '8px'
-                    }}
-                  >
-                    <div>
-                      <strong>{sl.title}</strong>
-                      <span style={{ color: '#aaa', fontSize: '0.85em', marginLeft: '10px' }}>
-                        {formatSeconds(sl.totalSeconds)} / {sl.targetMinutes}m • {(sl.songIds || []).length} songs
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <h2>Song Ideas ({ideaSongs.length})</h2>
+              {ideaSongs.length === 0 && <p style={{ color: '#aaa' }}>No song ideas pitched yet.</p>}
+              {ideaSongs.map((song) => {
+                const votes = song.votes || [];
+                const noVotes = song.noVotes || [];
+                const hasVotedYes = votes.includes(currentUser);
+                const hasVotedNo = noVotes.includes(currentUser);
+
+                return (
+                  <div key={song.id} style={styles.card('#2196f3')}>
+                    <button style={{ ...styles.actionButton, position: 'absolute', right: '20px', top: '20px' }} onClick={() => deleteSong(song.id)}>Delete</button>
+                    <h3 style={{ margin: '0 0 5px 0' }}>
+                      {song.title} <span style={{ fontSize: '0.7em', color: '#888' }}>by {song.artist}</span>
+                      {song.durationSec > 0 && <span style={{ fontSize: '0.7em', color: '#aaa', marginLeft: '10px' }}>⏱️ {formatSeconds(song.durationSec)}</span>}
+                    </h3>
+                    <p style={{ margin: 0, fontSize: '0.9em', color: '#aaa' }}>Suggested by: {song.suggestedBy}</p>
+
+                    <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
                       <button
-                        type="button"
-                        style={{ ...styles.actionButton, backgroundColor: accent, borderColor: accent, color: '#fff', fontWeight: 'bold' }}
-                        onClick={() => {
-                          handleLoadSetlist(sl);
-                          window.history.pushState({ view: 'stageSetlist' }, '');
-                          setIsSetlistFullscreen(true);
+                        onClick={() => toggleSongVote(song, 'yes')}
+                        style={{
+                          backgroundColor: hasVotedYes ? '#1b5e20' : 'transparent',
+                          color: hasVotedYes ? '#fff' : '#4caf50',
+                          border: '1px solid #4caf50',
+                          padding: '5px 15px',
+                          borderRadius: '20px',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          fontSize: '0.9em'
                         }}
                       >
-                        📺 Full Screen
+                        👍 Yes ({votes.length})
                       </button>
-                      <button type="button" style={styles.actionButton} onClick={() => handleLoadSetlist(sl)}>
-                        Load / Edit
-                      </button>
-                      <button type="button" style={{ ...styles.actionButton, color: '#ef5350' }} onClick={() => handleDeleteSavedSetlist(sl.id, sl.title)}>
-                        Delete
+                      <button
+                        onClick={() => toggleSongVote(song, 'no')}
+                        style={{
+                          backgroundColor: hasVotedNo ? '#b71c1c' : 'transparent',
+                          color: hasVotedNo ? '#fff' : '#ef5350',
+                          border: '1px solid #ef5350',
+                          padding: '5px 15px',
+                          borderRadius: '20px',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          fontSize: '0.9em'
+                        }}
+                      >
+                        👎 No ({noVotes.length})
                       </button>
                     </div>
+
+                    {votes.length >= 1 && (
+                      <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
+                        <button
+                          onClick={() => handleAddToSet(song)}
+                          style={{ flex: 1, backgroundColor: '#1b5e20', color: 'white', padding: '8px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+                        >
+                          Move to Active Repertoire
+                        </button>
+                        <button
+                          onClick={() => handleRejectSong(song.id, song.title)}
+                          style={{ flex: 1, backgroundColor: '#d32f2f', color: 'white', padding: '8px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+                        >
+                          Scrap Song
+                        </button>
+                      </div>
+                    )}
                   </div>
-                ))}
+                );
+              })}
+
+              {(bandSongs.some((s) => !s.durationSec || s.durationSec <= 0) ||
+                activeSongs.some((s) => !s.lyrics || !s.lyrics.trim())) && (
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
+                  {bandSongs.some((s) => !s.durationSec || s.durationSec <= 0) && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFillSongLengths}
+                      disabled={isFetchingDurations}
+                      style={{ ...styles.button, flex: 1, minWidth: '220px', backgroundColor: '#00838f', marginTop: 0 }}
+                    >
+                      {isFetchingDurations
+                        ? '⏳ Looking up song lengths...'
+                        : '⚡ Auto-Fill Missing Song Lengths'}
+                    </button>
+                  )}
+
+                  {activeSongs.some((s) => !s.lyrics || !s.lyrics.trim()) && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFillRepertoireLyrics}
+                      disabled={isFetchingLyrics}
+                      style={{ ...styles.button, flex: 1, minWidth: '220px', backgroundColor: '#4527a0', marginTop: 0 }}
+                    >
+                      {isFetchingLyrics
+                        ? '⏳ Importing lyrics...'
+                        : '📜 Auto-Fill Missing Lyrics'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <h2>Current Repertoire ({activeSongs.length})</h2>
+              {activeSongs.length === 0 && <p style={{ color: '#aaa' }}>No active songs added yet.</p>}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '12px', marginBottom: '30px' }}>
+                {activeSongs.map((song) => {
+                  const hasChords = /\[[^\]]+\]/.test(song.lyrics || '');
+                  return (
+                    <div key={song.id} style={{ ...styles.card('#4caf50'), marginBottom: 0, padding: '15px' }}>
+                      <button style={{ ...styles.actionButton, position: 'absolute', right: '10px', top: '10px', padding: '2px 6px' }} onClick={() => deleteSong(song.id)}>✕</button>
+                      <h4 style={{ margin: '0 24px 4px 0', fontSize: '1.05em' }}>{song.title}</h4>
+                      <p style={{ margin: '0 0 8px 0', fontSize: '0.8em', color: '#aaa' }}>
+                        {song.artist} {song.durationSec > 0 ? `• ${formatSeconds(song.durationSec)}` : ''}
+                        {song.capo > 0 ? ` • Capo ${song.capo}` : ''}
+                        {song.transposeSteps ? ` • Key ${song.transposeSteps > 0 ? `+${song.transposeSteps}` : song.transposeSteps}` : ''}
+                      </p>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => {
+                            addSongToSetlist(song.id);
+                            setSongsSubView('setlists');
+                          }}
+                          style={{ ...styles.actionButton, flex: 1, backgroundColor: '#263238', color: '#fff' }}
+                        >
+                          + Setlist
+                        </button>
+                        <button
+                          onClick={() => handleOpenLyricsModal(song)}
+                          style={{
+                            ...styles.actionButton,
+                            backgroundColor: song.lyrics ? '#311b92' : 'transparent',
+                            borderColor: song.lyrics ? '#673ab7' : '#444',
+                            color: song.lyrics ? '#d1c4e9' : '#aaa'
+                          }}
+                          title="Open Full-Screen Chords & Lyrics"
+                        >
+                          {hasChords ? '🎸 Chords' : song.lyrics ? '📜 Lyrics' : '+ Chords/Lyrics'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </>
       )}
 
@@ -3836,75 +4201,6 @@ const App = () => {
               </a>
             </div>
           ))}
-        </>
-      )}
-
-      {/* VIEW: ENQUIRIES */}
-      {activeTab === 'enquiries' && (
-        <>
-          <div style={styles.form}>
-            <h3>Add New Gig Enquiry ({currentBand.name})</h3>
-            <form onSubmit={handleAddGig}>
-              <div style={styles.inputGroup}>
-                <input type="date" style={styles.flexInput} value={newGig.date} onChange={(e) => setNewGig({ ...newGig, date: e.target.value })} required />
-                <input type="time" style={styles.flexInput} value={newGig.startTime} onChange={(e) => setNewGig({ ...newGig, startTime: e.target.value })} />
-              </div>
-
-              {blackoutConflicts.length > 0 && (
-                <div style={{ backgroundColor: '#f57f17', color: '#000', padding: '10px', borderRadius: '4px', marginTop: '5px', fontWeight: 'bold', fontSize: '0.9em' }}>
-                  ⚠️ Blackout on this date: {blackoutConflicts.map((b) => `${b.member}${b.reason ? ` (${b.reason})` : ''}`).join(', ')}
-                </div>
-              )}
-
-              {newGigCrossBandClashes.length > 0 && (
-                <div style={{ backgroundColor: '#6a1b9a', color: '#fff', padding: '10px', borderRadius: '4px', marginTop: '5px', fontWeight: 'bold', fontSize: '0.9em' }}>
-                  ⚠️ Cross-Band Clash: {newGigCrossBandClashes.map((c) => `${c.member} is already ${c.isConfirmed ? 'confirmed' : 'in enquiries'} with ${c.otherBandName} (${c.venue})`).join(' • ')}
-                </div>
-              )}
-
-              <select style={styles.input} value={newGig.venue} onChange={(e) => setNewGig({ ...newGig, venue: e.target.value })} required>
-                <option value="" disabled>Select a venue...</option>
-                {popularVenues.map((v) => <option key={v} value={v}>{v}</option>)}
-              </select>
-              {newGig.venue === "Other/Custom Venue..." && (
-                <input type="text" placeholder="Custom Venue Name" style={styles.input} value={newGig.customVenue} onChange={(e) => setNewGig({ ...newGig, customVenue: e.target.value })} required />
-              )}
-              <input type="text" placeholder="Pay (e.g., £300)" style={styles.input} value={newGig.pay} onChange={(e) => setNewGig({ ...newGig, pay: e.target.value })} />
-              <input type="text" placeholder="Details (e.g., Load in at 6pm)" style={styles.input} value={newGig.details} onChange={(e) => setNewGig({ ...newGig, details: e.target.value })} />
-              <button type="submit" style={styles.button}>Add Gig &amp; Notify Band</button>
-            </form>
-          </div>
-
-          <h2>Gig Enquiries</h2>
-          {enquiryGigs.length === 0 ? <p style={{ color: '#aaa' }}>No pending gig enquiries.</p> : null}
-          {enquiryGigs.map(renderGigCard)}
-        </>
-      )}
-
-      {/* VIEW: CONFIRMED GIGS */}
-      {activeTab === 'confirmed' && (
-        <>
-          <h2>Confirmed Gigs</h2>
-          {confirmedGigs.length === 0 ? <p style={{ color: '#aaa' }}>No confirmed gigs yet.</p> : null}
-          {confirmedGigs.map(renderGigCard)}
-        </>
-      )}
-
-      {/* VIEW: PAST GIGS */}
-      {activeTab === 'past' && (
-        <>
-          <h2>Past Gigs</h2>
-          {pastGigs.length === 0 ? <p>No past gigs recorded yet.</p> : null}
-          {pastGigs.map(renderGigCard)}
-        </>
-      )}
-
-      {/* VIEW: DECLINED GIGS */}
-      {activeTab === 'declined' && (
-        <>
-          <h2>Declined Gigs</h2>
-          {declinedGigs.length === 0 ? <p style={{ color: '#aaa' }}>No declined gigs archived yet.</p> : null}
-          {declinedGigs.map(renderGigCard)}
         </>
       )}
 
